@@ -45,6 +45,7 @@ use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, S
 use hayro_interpret::{ClipPath, interpret_page};
 use kurbo::{Affine, BezPath, Rect};
 use pic_scale::Scaler;
+use image_cache::ImageCache;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::ops::RangeInclusive;
@@ -55,6 +56,7 @@ pub use hayro_interpret::hayro_syntax;
 pub use kurbo;
 pub use vello_cpu;
 
+
 use vello_cpu::color::palette::css::{TRANSPARENT, WHITE};
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::peniko::{Compose, Fill, Mix};
@@ -64,6 +66,7 @@ mod clip;
 mod glyph;
 mod glyph_cache;
 mod image;
+mod image_cache;
 mod mask;
 mod paint;
 mod path;
@@ -76,6 +79,7 @@ pub(crate) struct GlobalState {
     outline_cache: Rc<RefCell<OutlineCache>>,
     glyph_cache: Rc<RefCell<GlyphCache>>,
     hinting_cache: HintingCache,
+    image_cache: ImageCache,
     scaler: Scaler,
     force_image_interpolation: bool,
     aliasing_threshold: Option<u8>,
@@ -90,6 +94,7 @@ impl GlobalState {
             outline_cache: cache.outline_cache.clone(),
             glyph_cache: cache.glyph_cache.clone(),
             hinting_cache: cache.hinting_cache.clone(),
+            image_cache: cache.image_cache.clone(),
             scaler: Scaler::new(image::RESAMPLING_FUNCTION),
             force_image_interpolation: settings.force_image_interpolation,
             aliasing_threshold: settings.aliasing_threshold,
@@ -105,6 +110,8 @@ pub(crate) struct Renderer<'a> {
     pub(crate) inside_pattern: bool,
     pub(crate) soft_mask_cache: FxHashMap<u128, Mask>,
     pub(crate) in_type3_glyph: bool,
+    /// Set while a raster image is drawn: where `draw_image` puts the pixmap it makes.
+    pub(crate) pending_image: Option<image_cache::PendingImage>,
 }
 
 impl<'r> Renderer<'r> {
@@ -115,6 +122,7 @@ impl<'r> Renderer<'r> {
             inside_pattern: false,
             soft_mask_cache: FxHashMap::default(),
             in_type3_glyph: false,
+            pending_image: None,
         }
     }
 
@@ -196,13 +204,16 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
 }
 
 /// A cache shared across renders of pages from the same PDF.
-// TODO: Allow clearing the cache.
+///
+/// Keep one per document rather than per render: it holds the parsed fonts, glyphs and decoded
+/// images, which a render made with a new cache prepares again.
 #[derive(Default)]
 pub struct RenderCache<'a> {
     pub(crate) interpreter_cache: InterpreterCache<'a>,
     pub(crate) outline_cache: Rc<RefCell<OutlineCache>>,
     pub(crate) glyph_cache: Rc<RefCell<GlyphCache>>,
     pub(crate) hinting_cache: HintingCache,
+    pub(crate) image_cache: ImageCache,
 }
 
 impl<'a> RenderCache<'a> {
@@ -213,6 +224,7 @@ impl<'a> RenderCache<'a> {
             outline_cache: Rc::new(RefCell::new(FxHashMap::default())),
             glyph_cache: Rc::new(RefCell::new(GlyphCache::default())),
             hinting_cache: HintingCache::new(),
+            image_cache: ImageCache::default(),
         }
     }
 }

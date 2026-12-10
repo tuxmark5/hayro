@@ -1,7 +1,8 @@
 use crate::Renderer;
+use crate::image_cache::{CachedImage, ImageKey, PendingImage};
 use fearless_simd::{Level, Select, Simd, SimdBase, SimdInto, mask8x32, u8x32, u16x16};
 use hayro_interpret::util::x_y_advances;
-use hayro_interpret::{FillRule, ImageData, ImageDrawProps, LumaData, Paint, RgbData};
+use hayro_interpret::{CacheKey, FillRule, ImageData, ImageDrawProps, LumaData, Paint, RgbData};
 use kurbo::{Affine, Rect};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
@@ -112,6 +113,8 @@ impl Renderer<'_> {
 
     fn draw_image(&mut self, image_data: impl Into<RenderImageData>, alpha_data: Option<LumaData>) {
         let image_data = image_data.into();
+        // Taken here: the alpha mask path draws twice, and caches neither
+        let pending_image = self.pending_image.take();
         let cur_transform = *self.ctx.transform();
         let mut additional_transform = Affine::IDENTITY;
 
@@ -387,11 +390,19 @@ impl Renderer<'_> {
             },
         );
 
-        self.draw_pixmap(
-            Arc::new(pixmap),
-            quality,
-            cur_transform * additional_transform,
-        );
+        let pixmap = Arc::new(pixmap);
+
+        if let Some(PendingImage { key, scale }) = pending_image {
+            let cached = CachedImage {
+                pixmap: pixmap.clone(),
+                quality,
+                transform: scale * additional_transform,
+            };
+
+            self.global.image_cache.insert(key, cached);
+        }
+
+        self.draw_pixmap(pixmap, quality, cur_transform * additional_transform);
     }
 
     fn draw_pixmap(&mut self, pixmap: Arc<Pixmap>, quality: ImageQuality, transform: Affine) {
@@ -535,15 +546,29 @@ impl Renderer<'_> {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |image, alpha| {
-                        let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        self.ctx.set_transform(transform);
-                        self.draw_image(image, alpha);
-                    },
-                    Some((target_width, target_height)),
-                );
+                let key = ImageKey {
+                    image: r.cache_key(),
+                    width: target_width,
+                    height: target_height,
+                    type3: self.in_type3_glyph,
+                };
+
+                if let Some(cached) = self.global.image_cache.get(&key) {
+                    let transform = transform * cached.transform;
+                    self.draw_pixmap(cached.pixmap, cached.quality, transform);
+                } else {
+                    r.with_rgba(
+                        |image, alpha| {
+                            let (sx, sy) = image.scale_factors();
+                            let scale = Affine::scale_non_uniform(sx as f64, sy as f64);
+                            self.ctx.set_transform(transform * scale);
+                            self.pending_image = Some(PendingImage { key, scale });
+                            self.draw_image(image, alpha);
+                            self.pending_image = None;
+                        },
+                        Some((target_width, target_height)),
+                    );
+                }
             }
         }
 

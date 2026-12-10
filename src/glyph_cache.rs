@@ -13,6 +13,10 @@ const MAX_CACHED_SIZE: f64 = 128.0;
 
 pub(crate) type GlyphCache = FxHashMap<GlyphKey, Option<Arc<CachedGlyph>>>;
 
+/// Glyphs kept before the cache starts over: it holds one raster per glyph and scale, so a cache
+/// kept with the document would otherwise grow with every zoom level drawn.
+const MAX_GLYPHS: usize = 1 << 14;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct GlyphKey {
     glyph: u128,
@@ -58,10 +62,13 @@ impl Renderer<'_> {
                     return false;
                 };
                 let rasterized = rasterized.map(Arc::new);
-                self.global
-                    .glyph_cache
-                    .borrow_mut()
-                    .insert(key, rasterized.clone());
+                let mut glyph_cache = self.global.glyph_cache.borrow_mut();
+
+                if glyph_cache.len() >= MAX_GLYPHS {
+                    glyph_cache.clear();
+                }
+
+                glyph_cache.insert(key, rasterized.clone());
                 rasterized
             }
         };
